@@ -6,6 +6,19 @@ const { execFile } = require("child_process");
 
 const ALLOWED_ENDPOINT_DOMAINS = ["miele.com", "miele-iot.com"];
 const CALLBACK_PATH = "/MMM-Miele/oauth/callback";
+
+// Miele has two login providers. The new one (Keycloak) is only available in
+// these countries (https://developer.miele.com/docs/authorization); everywhere
+// else Miele recommends the legacy provider, which takes the country as "vg".
+const NEW_AUTH_ENDPOINT = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/auth";
+const NEW_TOKEN_ENDPOINT = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/token";
+const LEGACY_AUTH_ENDPOINT = "https://api.mcs3.miele.com/thirdparty/login";
+const LEGACY_TOKEN_ENDPOINT = "https://api.mcs3.miele.com/thirdparty/token";
+const NEW_PROVIDER_COUNTRIES = [
+  "DE", "LU", "AT", "BE", "BG", "CN", "DK", "EE", "FI", "FR", "GR", "IE", "IT", "HR",
+  "LV", "LT", "NL", "PL", "PT", "RO", "SE", "SK", "SI", "ES", "CZ", "HU", "CY"
+];
+const COUNTRY_PATTERN = /^([a-z]{2})-([a-z]{2})$/i;
 const OAUTH_STATE_MAX_AGE = 10 * 60 * 1000;
 const MIN_UPDATE_GAP = 15 * 1000;
 // MagicMirror serves the whole modules folder as static files, except names that
@@ -78,7 +91,7 @@ module.exports = NodeHelper.create({
       return;
     }
 
-    this.config = this.applySecrets(payload);
+    this.config = this.applyAuthProvider(this.applySecrets(payload));
     this.settingsToken = this.loadSettingsToken();
 
     // finishSound in config.js only provides the starting values; once the
@@ -147,7 +160,52 @@ module.exports = NodeHelper.create({
       problems.push("scope must be a string");
     }
 
+    if (config.country && (typeof config.country !== "string" || !COUNTRY_PATTERN.test(config.country))) {
+      problems.push('country must look like "de-CH" (language-COUNTRY)');
+    }
+
+    if (config.authProvider !== undefined && !["auto", "new", "legacy"].includes(config.authProvider)) {
+      problems.push('authProvider must be "auto", "new" or "legacy"');
+    }
+
     return problems;
+  },
+
+  // Normalizes country to "de-CH" and picks the login provider. Endpoints the
+  // user changed in config.js are kept; only the defaults are switched.
+  applyAuthProvider: function (config) {
+    const match = COUNTRY_PATTERN.exec(config.country || "");
+    const country = match ? `${match[1].toLowerCase()}-${match[2].toUpperCase()}` : "";
+    const countryCode = match ? match[2].toUpperCase() : "";
+
+    let provider = config.authProvider || "auto";
+    if (provider === "auto") {
+      provider = countryCode && !NEW_PROVIDER_COUNTRIES.includes(countryCode) ? "legacy" : "new";
+    }
+
+    const result = { ...config, country, resolvedAuthProvider: provider };
+    if (provider === "legacy") {
+      if (config.authEndpoint === NEW_AUTH_ENDPOINT) {
+        result.authEndpoint = LEGACY_AUTH_ENDPOINT;
+      }
+      if (config.tokenEndpoint === NEW_TOKEN_ENDPOINT) {
+        result.tokenEndpoint = LEGACY_TOKEN_ENDPOINT;
+      }
+    } else {
+      if (config.authEndpoint === LEGACY_AUTH_ENDPOINT) {
+        result.authEndpoint = NEW_AUTH_ENDPOINT;
+      }
+      if (config.tokenEndpoint === LEGACY_TOKEN_ENDPOINT) {
+        result.tokenEndpoint = NEW_TOKEN_ENDPOINT;
+      }
+    }
+
+    console.log(
+      `[MMM-Miele] Login: ${provider} Miele provider` +
+      (country ? ` for ${country}` : " (no country set)") +
+      ` via ${new URL(result.authEndpoint).host}.`
+    );
+    return result;
   },
 
   dotName: function (name) {
@@ -436,12 +494,29 @@ module.exports = NodeHelper.create({
       client_id: this.config.clientId,
       response_type: "code",
       redirect_uri: this.config.redirectUri,
-      scope: this.config.scope || "openid mcs_thirdparty_read",
       state: this.oauthState
     });
 
+    // The legacy provider has no OpenID scopes.
+    if (this.config.resolvedAuthProvider !== "legacy") {
+      params.set("scope", this.config.scope || "openid mcs_thirdparty_read");
+    }
+
+    // Preselects the country on Miele's login page (legacy provider; the new
+    // provider ignores it and asks on its own page).
+    if (this.config.country) {
+      params.set("vg", this.config.country);
+    }
+
     this.pendingAuthUrl = `${this.config.authEndpoint}?${params.toString()}`;
     return this.pendingAuthUrl;
+  },
+
+  // The legacy token endpoint takes the country as "vg" as well.
+  addCountryToTokenRequest: function (body) {
+    if (this.config.resolvedAuthProvider === "legacy" && this.config.country) {
+      body.set("vg", this.config.country);
+    }
   },
 
   clearPendingAuth: function () {
@@ -458,6 +533,7 @@ module.exports = NodeHelper.create({
       code,
       redirect_uri: this.config.redirectUri
     });
+    this.addCountryToTokenRequest(body);
 
     const response = await fetch(this.config.tokenEndpoint, {
       method: "POST",
@@ -486,6 +562,7 @@ module.exports = NodeHelper.create({
       client_secret: this.config.clientSecret,
       refresh_token: this.tokens.refresh_token
     });
+    this.addCountryToTokenRequest(body);
 
     const response = await fetch(this.config.tokenEndpoint, {
       method: "POST",

@@ -13,6 +13,8 @@ Module.register("MMM-Miele", {
     clientId: "",
     clientSecret: "",
     redirectUri: "http://localhost:8090/MMM-Miele/oauth/callback",
+    country: "",
+    authProvider: "auto",
     authEndpoint: "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/auth",
     tokenEndpoint: "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/token",
     apiBase: "https://api.mcs3.miele.com/v1",
