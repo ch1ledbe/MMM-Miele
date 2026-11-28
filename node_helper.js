@@ -8,7 +8,33 @@ const ALLOWED_ENDPOINT_DOMAINS = ["miele.com", "miele-iot.com"];
 const CALLBACK_PATH = "/MMM-Miele/oauth/callback";
 const OAUTH_STATE_MAX_AGE = 10 * 60 * 1000;
 const MIN_UPDATE_GAP = 15 * 1000;
-const SECRETS_FILE = "secrets.json";
+// MagicMirror serves the whole modules folder as static files, except names that
+// start with a dot, so every file holding a secret is a dotfile. Older versions
+// used the names without the dot; those files are renamed on start.
+const SECRETS_FILE = ".secrets.json";
+const LEGACY_SECRETS_FILE = "secrets.json";
+const SOUND_SETTINGS_FILE = "sound-settings.json";
+const SOUNDS_DIR = "sounds";
+const SOUND_FILE_PATTERN = /^\w[\w .()-]{0,80}\.(mp3|wav|ogg|m4a)$/i;
+const BUILTIN_TONES = ["chime", "dingdong", "beep", "melody", "bell", "alarm"];
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const MAX_BODY_BYTES = 4096;
+const SETTINGS_TOKEN_FILE = ".settings-token.json";
+const SESSION_COOKIE = "mmm_miele_settings";
+const SESSION_MAX_AGE = 365 * 24 * 60 * 60; // seconds
+const LOGIN_WINDOW = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const DEFAULT_SOUND_SETTINGS = {
+  enabled: true,
+  tone: "chime",
+  volume: 70,
+  repeat: 2,
+  quietHours: { enabled: false, start: "22:00", end: "07:00" }
+};
+
+// Miele status raw values (status.value_raw)
+const MIELE_STATUS_ACTIVE = [5, 6, 11]; // running, pause, rinse hold
+const MIELE_STATUS_FINISHED = [7]; // end programmed
 
 module.exports = NodeHelper.create({
   start: function () {
@@ -23,6 +49,10 @@ module.exports = NodeHelper.create({
     this.routeRetryTimer = null;
     this.authBrowserOpened = false;
     this.lastUpdateAt = 0;
+    this.lastProgramState = null;
+    this.soundSettings = this.loadSoundSettings();
+    this.settingsToken = null;
+    this.loginFailures = [];
   },
 
   socketNotificationReceived: function (notification, payload) {
@@ -49,6 +79,13 @@ module.exports = NodeHelper.create({
     }
 
     this.config = this.applySecrets(payload);
+    this.settingsToken = this.loadSettingsToken();
+
+    // finishSound in config.js only provides the starting values; once the
+    // settings page has saved sound-settings.json, that file wins.
+    if (!fs.existsSync(this.soundSettingsPath()) && payload.finishSound) {
+      this.soundSettings = this.validateSoundSettings({ ...DEFAULT_SOUND_SETTINGS, ...payload.finishSound }).settings;
+    }
     this.loadTokens();
     this.ensureRoutesEventually();
     this.scheduleUpdates();
@@ -94,7 +131,11 @@ module.exports = NodeHelper.create({
     }
 
     const tokenFile = config.tokenFile || "tokens.json";
-    if (typeof tokenFile !== "string" || !/^[\w.-]+\.json$/.test(tokenFile) || tokenFile === SECRETS_FILE) {
+    if (
+      typeof tokenFile !== "string" ||
+      !/^[\w.-]+\.json$/.test(tokenFile) ||
+      [SECRETS_FILE, SETTINGS_TOKEN_FILE].includes(this.dotName(tokenFile))
+    ) {
       problems.push("tokenFile must be a plain file name like tokens.json");
     }
 
@@ -109,12 +150,50 @@ module.exports = NodeHelper.create({
     return problems;
   },
 
+  dotName: function (name) {
+    const base = path.basename(String(name));
+    return base.startsWith(".") ? base : `.${base}`;
+  },
+
+  // Renames a secret file from its old, downloadable name to the dotfile name.
+  // Returns the path to read from: the dotfile, or the old file if renaming failed.
+  migrateToDotfile: function (legacyName, newName) {
+    const legacyPath = path.join(__dirname, legacyName);
+    const newPath = path.join(__dirname, newName);
+
+    if (legacyName === newName || !fs.existsSync(legacyPath)) {
+      return newPath;
+    }
+
+    if (fs.existsSync(newPath)) {
+      console.log(
+        `[MMM-Miele] Warning: both ${legacyName} and ${newName} exist. ${newName} is used; ` +
+        `delete ${legacyName}, it can be downloaded from the MagicMirror web server.`
+      );
+      return newPath;
+    }
+
+    try {
+      fs.renameSync(legacyPath, newPath);
+      fs.chmodSync(newPath, 0o600);
+      console.log(`[MMM-Miele] Renamed ${legacyName} to ${newName} so the web server does not serve it.`);
+      return newPath;
+    } catch (error) {
+      console.log(
+        `[MMM-Miele] Warning: could not rename ${legacyName} to ${newName} (${error.message}). ` +
+        `${legacyName} can be downloaded from the MagicMirror web server; rename it by hand.`
+      );
+      return legacyPath;
+    }
+  },
+
   // clientId/clientSecret can be kept out of config.js (which MagicMirror sends
-  // to every browser): environment variables win, then secrets.json, then config.
+  // to every browser): environment variables win, then .secrets.json, then config.
   applySecrets: function (config) {
+    const secretsPath = this.migrateToDotfile(LEGACY_SECRETS_FILE, SECRETS_FILE);
     let fileSecrets = {};
     try {
-      fileSecrets = JSON.parse(fs.readFileSync(path.join(__dirname, SECRETS_FILE), "utf8")) || {};
+      fileSecrets = JSON.parse(fs.readFileSync(secretsPath, "utf8")) || {};
     } catch (_) {
       fileSecrets = {};
     }
@@ -242,8 +321,10 @@ module.exports = NodeHelper.create({
       }
     });
 
+    this.registerSoundRoutes(app);
+
     this.routesInitialized = true;
-    console.log("[MMM-Miele] OAuth routes registered.");
+    console.log("[MMM-Miele] OAuth and settings routes registered.");
     return true;
   },
 
@@ -306,10 +387,9 @@ module.exports = NodeHelper.create({
         token
       );
 
-      this.sendSocketNotification(
-        "MMM_MIELE_STATE",
-        this.normalizeDevice(deviceId, ident, state)
-      );
+      const device = this.normalizeDevice(deviceId, ident, state);
+      this.sendSocketNotification("MMM_MIELE_STATE", device);
+      this.checkProgramFinished(device);
     } catch (error) {
       console.log("[MMM-Miele] updateNow error:", error.message || error);
       this.sendSocketNotification("MMM_MIELE_ERROR", {
@@ -456,13 +536,17 @@ module.exports = NodeHelper.create({
     this.saveTokens();
   },
 
+  // Always a dotfile: "tokens.json" in config.js is stored as ".tokens.json".
   tokenFilePath: function () {
-    return path.join(__dirname, path.basename(this.config.tokenFile || "tokens.json"));
+    return path.join(__dirname, this.dotName(this.config.tokenFile || "tokens.json"));
   },
 
   loadTokens: function () {
+    const configured = path.basename(this.config.tokenFile || "tokens.json");
+    const readPath = this.migrateToDotfile(configured, this.dotName(configured));
+
     try {
-      const raw = fs.readFileSync(this.tokenFilePath(), "utf8");
+      const raw = fs.readFileSync(readPath, "utf8");
       const data = JSON.parse(raw);
       this.tokens = data.tokens || null;
       this.tokenExpiresAt = Number(data.tokenExpiresAt || 0);
@@ -550,6 +634,7 @@ module.exports = NodeHelper.create({
       programPhaseLabel: this.cleanUnknown(this.pickValue(state?.programPhase?.value_localized, state?.programPhase?.value)),
       temperatureLabel: this.cleanUnknown(this.pickValue(state?.temperature?.value_localized, state?.temperature?.value)),
       statusValue: this.cleanRawValue(state?.status?.value),
+      statusRaw: this.cleanRawValue(state?.status?.value_raw),
       programPhaseValue: this.cleanRawValue(state?.programPhase?.value),
       deviceTypeValue: this.cleanRawValue(ident?.type?.value),
       elapsedTimeLabel: this.formatTime(state?.elapsedTime),
@@ -625,5 +710,437 @@ module.exports = NodeHelper.create({
     }
 
     return `${hrs}:${String(mins).padStart(2, "0")}`;
+  },
+
+  // ---------------------------------------------------------------------------
+  // Finish tone
+  // ---------------------------------------------------------------------------
+
+  classifyProgramState: function (device) {
+    const raw = Number(device?.statusRaw);
+    if (MIELE_STATUS_FINISHED.includes(raw)) {
+      return "finished";
+    }
+    if (MIELE_STATUS_ACTIVE.includes(raw)) {
+      return "active";
+    }
+
+    const s = String(device?.statusLabel || "").toLowerCase();
+    if (!s) {
+      return "other";
+    }
+    if (["finish", "done", "complete", "fertig", "programmende", "terminato", "terminé", "finalizado"].some((k) => s.includes(k))) {
+      return "finished";
+    }
+    if (
+      s === "uso" ||
+      ["in use", "run", "progress", "läuft", "en cours", "esecuzione", "in benutzung", "utilisation", "pause", "pausa"].some((k) => s.includes(k))
+    ) {
+      return "active";
+    }
+    return "other";
+  },
+
+  checkProgramFinished: function (device) {
+    const current = this.classifyProgramState(device);
+    const previous = this.lastProgramState;
+    this.lastProgramState = current;
+
+    // Only a change from a running program to "finished" rings. The first poll
+    // after a start only sets the baseline, so restarting MagicMirror never rings.
+    if (previous !== "active" || current !== "finished") {
+      return;
+    }
+
+    const settings = this.soundSettings;
+    if (!settings.enabled) {
+      return;
+    }
+    if (this.isQuietTime(settings.quietHours, new Date())) {
+      console.log("[MMM-Miele] Program finished during quiet hours, tone skipped.");
+      return;
+    }
+
+    console.log("[MMM-Miele] Program finished, playing tone.");
+    this.sendSocketNotification("MMM_MIELE_PLAY_TONE", { settings, reason: "finished" });
+  },
+
+  isQuietTime: function (quietHours, date) {
+    if (!quietHours || !quietHours.enabled) {
+      return false;
+    }
+    const toMinutes = (value) => {
+      const [h, m] = value.split(":").map(Number);
+      return h * 60 + m;
+    };
+    const now = date.getHours() * 60 + date.getMinutes();
+    const start = toMinutes(quietHours.start);
+    const end = toMinutes(quietHours.end);
+
+    if (start === end) {
+      return false;
+    }
+    // A range like 22:00-07:00 runs over midnight.
+    return start < end ? now >= start && now < end : now >= start || now < end;
+  },
+
+  soundSettingsPath: function () {
+    return path.join(__dirname, SOUND_SETTINGS_FILE);
+  },
+
+  loadSoundSettings: function () {
+    try {
+      const data = JSON.parse(fs.readFileSync(this.soundSettingsPath(), "utf8"));
+      return this.validateSoundSettings({ ...DEFAULT_SOUND_SETTINGS, ...data }).settings;
+    } catch (_) {
+      return JSON.parse(JSON.stringify(DEFAULT_SOUND_SETTINGS));
+    }
+  },
+
+  saveSoundSettings: function (settings) {
+    fs.writeFileSync(this.soundSettingsPath(), JSON.stringify(settings, null, 2), "utf8");
+    this.soundSettings = settings;
+  },
+
+  listSoundFiles: function () {
+    try {
+      return fs
+        .readdirSync(path.join(__dirname, SOUNDS_DIR))
+        .filter((name) => SOUND_FILE_PATTERN.test(name))
+        .sort();
+    } catch (_) {
+      return [];
+    }
+  },
+
+  // Returns { settings, problems }. Unknown fields are dropped; invalid values
+  // keep their defaults and are reported.
+  validateSoundSettings: function (input) {
+    const problems = [];
+    const src = input && typeof input === "object" ? input : {};
+    const settings = JSON.parse(JSON.stringify(DEFAULT_SOUND_SETTINGS));
+
+    if (typeof src.enabled === "boolean") {
+      settings.enabled = src.enabled;
+    } else if (src.enabled !== undefined) {
+      problems.push("enabled must be true or false");
+    }
+
+    if (src.tone !== undefined) {
+      const tone = String(src.tone);
+      const isBuiltin = BUILTIN_TONES.includes(tone);
+      const isFile = tone.startsWith("file:") && this.listSoundFiles().includes(tone.slice(5));
+      if (isBuiltin || isFile) {
+        settings.tone = tone;
+      } else {
+        problems.push("unknown tone");
+      }
+    }
+
+    if (src.volume !== undefined) {
+      const volume = Number(src.volume);
+      if (Number.isInteger(volume) && volume >= 0 && volume <= 100) {
+        settings.volume = volume;
+      } else {
+        problems.push("volume must be a whole number from 0 to 100");
+      }
+    }
+
+    if (src.repeat !== undefined) {
+      const repeat = Number(src.repeat);
+      if (Number.isInteger(repeat) && repeat >= 1 && repeat <= 10) {
+        settings.repeat = repeat;
+      } else {
+        problems.push("repeat must be a whole number from 1 to 10");
+      }
+    }
+
+    const quiet = src.quietHours;
+    if (quiet && typeof quiet === "object") {
+      if (typeof quiet.enabled === "boolean") {
+        settings.quietHours.enabled = quiet.enabled;
+      }
+      for (const key of ["start", "end"]) {
+        if (quiet[key] === undefined) {
+          continue;
+        }
+        if (typeof quiet[key] === "string" && TIME_PATTERN.test(quiet[key])) {
+          settings.quietHours[key] = quiet[key];
+        } else {
+          problems.push(`quietHours.${key} must be HH:MM`);
+        }
+      }
+    }
+
+    return { settings, problems };
+  },
+
+  // Changes must come from the settings page itself: JSON only (a form on another
+  // site cannot send that without a CORS preflight, which is never allowed) and,
+  // when the browser sends an Origin, the same host.
+  isTrustedWriteRequest: function (req) {
+    const type = String(req.headers["content-type"] || "").toLowerCase();
+    if (!type.startsWith("application/json")) {
+      return false;
+    }
+    const origin = req.headers.origin;
+    if (!origin) {
+      return true;
+    }
+    try {
+      return new URL(origin).host === req.headers.host;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  readJsonBody: function (req) {
+    // Use a body that a parser in MagicMirror already read, if there is one.
+    if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+      return Promise.resolve(req.body);
+    }
+
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      const chunks = [];
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          reject(new Error("Request body too large"));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        try {
+          const text = Buffer.concat(chunks).toString("utf8");
+          resolve(text ? JSON.parse(text) : {});
+        } catch (_) {
+          reject(new Error("Invalid JSON"));
+        }
+      });
+      req.on("error", reject);
+    });
+  },
+
+  // ---------------------------------------------------------------------------
+  // Settings page access token
+  // ---------------------------------------------------------------------------
+
+  // Order: MIELE_SETTINGS_TOKEN, then .settings-token.json (created with a
+  // random token on first start). Never from config.js, which MagicMirror sends
+  // to every browser.
+  loadSettingsToken: function () {
+    let token = process.env.MIELE_SETTINGS_TOKEN || "";
+    let source = "MIELE_SETTINGS_TOKEN";
+
+    const tokenFile = path.join(__dirname, SETTINGS_TOKEN_FILE);
+    if (!token) {
+      try {
+        token = JSON.parse(fs.readFileSync(tokenFile, "utf8")).token || "";
+        source = SETTINGS_TOKEN_FILE;
+      } catch (_) {
+        token = "";
+      }
+    }
+
+    if (!token) {
+      token = crypto.randomBytes(18).toString("base64url");
+      source = SETTINGS_TOKEN_FILE;
+      try {
+        fs.writeFileSync(tokenFile, JSON.stringify({ token }, null, 2), { encoding: "utf8", mode: 0o600 });
+        fs.chmodSync(tokenFile, 0o600);
+        console.log(`[MMM-Miele] Created a settings page token in ${SETTINGS_TOKEN_FILE}: ${token}`);
+      } catch (error) {
+        console.log("[MMM-Miele] Could not save settings token:", error.message);
+      }
+    }
+
+    token = String(token);
+    if (token.length < 12) {
+      console.log(`[MMM-Miele] Warning: the settings token from ${source} is shorter than 12 characters.`);
+    }
+    console.log(`[MMM-Miele] Settings page token loaded from ${source}.`);
+    return token;
+  },
+
+  // The cookie holds a value derived from the token, not the token itself.
+  // Changing the token logs out every browser.
+  sessionValue: function () {
+    return crypto.createHmac("sha256", this.settingsToken).update("mmm-miele-settings-session").digest("base64url");
+  },
+
+  safeEqual: function (a, b) {
+    const ha = crypto.createHash("sha256").update(String(a)).digest();
+    const hb = crypto.createHash("sha256").update(String(b)).digest();
+    return crypto.timingSafeEqual(ha, hb);
+  },
+
+  getCookie: function (req, name) {
+    const header = String(req.headers.cookie || "");
+    for (const part of header.split(";")) {
+      const index = part.indexOf("=");
+      if (index > 0 && part.slice(0, index).trim() === name) {
+        return decodeURIComponent(part.slice(index + 1).trim());
+      }
+    }
+    return "";
+  },
+
+  isAuthorized: function (req) {
+    if (!this.settingsToken) {
+      return false;
+    }
+
+    const auth = String(req.headers.authorization || "");
+    if (auth.startsWith("Bearer ")) {
+      // Counts toward the same limit as the login form, so it cannot be used to guess.
+      if (this.loginBlocked()) {
+        return false;
+      }
+      if (this.safeEqual(auth.slice(7), this.settingsToken)) {
+        return true;
+      }
+      this.loginFailures.push(Date.now());
+      return false;
+    }
+
+    const cookie = this.getCookie(req, SESSION_COOKIE);
+    return !!cookie && this.safeEqual(cookie, this.sessionValue());
+  },
+
+  setSessionCookie: function (req, res, value, maxAge) {
+    const parts = [
+      `${SESSION_COOKIE}=${value}`,
+      "Path=/MMM-Miele",
+      `Max-Age=${maxAge}`,
+      "HttpOnly",
+      "SameSite=Strict"
+    ];
+    if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+      parts.push("Secure");
+    }
+    res.set("Set-Cookie", parts.join("; "));
+  },
+
+  // At most LOGIN_MAX_FAILURES wrong tokens per LOGIN_WINDOW, for all clients together.
+  loginBlocked: function () {
+    const now = Date.now();
+    this.loginFailures = this.loginFailures.filter((t) => now - t < LOGIN_WINDOW);
+    return this.loginFailures.length >= LOGIN_MAX_FAILURES;
+  },
+
+  tryLogin: function (req, res, token) {
+    if (this.loginBlocked()) {
+      return "blocked";
+    }
+    if (typeof token !== "string" || !token || !this.safeEqual(token, this.settingsToken)) {
+      this.loginFailures.push(Date.now());
+      console.log("[MMM-Miele] Settings page: wrong token.");
+      return "wrong";
+    }
+    this.setSessionCookie(req, res, this.sessionValue(), SESSION_MAX_AGE);
+    return "ok";
+  },
+
+  registerSoundRoutes: function (app) {
+    // The page itself contains no settings; it shows a token form until the
+    // API accepts the browser. A link with ?token=... logs in directly and
+    // then redirects, so the token does not stay in the address bar.
+    app.get("/MMM-Miele/settings", (req, res) => {
+      res.set("Cache-Control", "no-store");
+      res.set("Referrer-Policy", "no-referrer");
+
+      if (typeof req.query?.token === "string") {
+        const result = this.tryLogin(req, res, req.query.token);
+        res.redirect(result === "ok" ? "/MMM-Miele/settings" : `/MMM-Miele/settings?login=${result}`);
+        return;
+      }
+
+      res.sendFile(path.join(__dirname, "public", "settings.html"));
+    });
+
+    app.get("/MMM-Miele/api/sound", (req, res) => {
+      res.set("Cache-Control", "no-store");
+      if (!this.isAuthorized(req)) {
+        res.status(401).json({ error: "Token required" });
+        return;
+      }
+      res.json({
+        settings: this.soundSettings,
+        tones: BUILTIN_TONES,
+        files: this.listSoundFiles()
+      });
+    });
+
+    if (typeof app.post !== "function") {
+      console.log("[MMM-Miele] Express app has no POST support; settings page is read-only.");
+      return;
+    }
+
+    const handleWrite = (handler, { requireAuth = true } = {}) => async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      if (!this.isTrustedWriteRequest(req)) {
+        res.status(403).json({ error: "Forbidden" });
+        return;
+      }
+      if (requireAuth && !this.isAuthorized(req)) {
+        res.status(401).json({ error: "Token required" });
+        return;
+      }
+      let body;
+      try {
+        body = await this.readJsonBody(req);
+      } catch (error) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      handler(body, res, req);
+    };
+
+    app.post("/MMM-Miele/api/login", handleWrite((body, res, req) => {
+      const result = this.tryLogin(req, res, body.token);
+      if (result === "blocked") {
+        res.status(429).json({ error: "Too many wrong tokens. Try again in 15 minutes." });
+      } else if (result === "wrong") {
+        res.status(401).json({ error: "Wrong token" });
+      } else {
+        res.json({ ok: true });
+      }
+    }, { requireAuth: false }));
+
+    app.post("/MMM-Miele/api/logout", handleWrite((body, res, req) => {
+      this.setSessionCookie(req, res, "", 0);
+      res.json({ ok: true });
+    }, { requireAuth: false }));
+
+    app.post("/MMM-Miele/api/sound", handleWrite((body, res) => {
+      const { settings, problems } = this.validateSoundSettings({ ...this.soundSettings, ...body });
+      if (problems.length) {
+        res.status(400).json({ error: problems.join("; ") });
+        return;
+      }
+      try {
+        this.saveSoundSettings(settings);
+      } catch (error) {
+        console.log("[MMM-Miele] Failed to save sound settings:", error.message);
+        res.status(500).json({ error: "Could not save settings. See the MagicMirror log." });
+        return;
+      }
+      console.log("[MMM-Miele] Sound settings saved.");
+      res.json({ settings });
+    }));
+
+    // Plays the given (unsaved) settings on the mirror, ignoring quiet hours.
+    app.post("/MMM-Miele/api/sound/test", handleWrite((body, res) => {
+      const { settings, problems } = this.validateSoundSettings({ ...this.soundSettings, ...body });
+      if (problems.length) {
+        res.status(400).json({ error: problems.join("; ") });
+        return;
+      }
+      this.sendSocketNotification("MMM_MIELE_PLAY_TONE", { settings, reason: "test" });
+      res.json({ ok: true });
+    }));
   }
 });

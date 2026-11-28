@@ -1,3 +1,7 @@
+# Secrets (dotfiles: .secrets.json, .tokens.json, .settings-token.json)
+.*.json
+# Names used by older versions
 tokens.json
 secrets.json
 node_modules/
+sound-settings.json

@@ -32,6 +32,10 @@ Module.register("MMM-Miele", {
     this.sendSocketNotification("MMM_MIELE_CONFIG", this.config);
   },
 
+  getScripts: function () {
+    return [this.file("tones.js")];
+  },
+
   getStyles: function () {
     return [this.file("miele.css")];
   },
@@ -47,6 +51,11 @@ Module.register("MMM-Miele", {
   },
 
   socketNotificationReceived: function (notification, payload) {
+    if (notification === "MMM_MIELE_PLAY_TONE") {
+      this.playTone(payload);
+      return;
+    }
+
     if (notification === "MMM_MIELE_STATE") {
       const nextRenderKey = this.buildRenderKey(payload);
       if (this.lastRenderKey === nextRenderKey) {
@@ -87,6 +96,22 @@ Module.register("MMM-Miele", {
       this.loaded = true;
       this.error = payload;
       this.updateDom(this.config.animationSpeed);
+    }
+  },
+
+  playTone: function (payload) {
+    if (!payload || !payload.settings || !window.MMMMieleTones) {
+      return;
+    }
+
+    try {
+      window.MMMMieleTones.play(payload.settings, this.file("sounds/"));
+    } catch (error) {
+      console.log("[MMM-Miele] Could not play tone:", error && error.message);
+    }
+
+    if (payload.reason === "finished") {
+      this.sendNotification("MIELE_PROGRAM_FINISHED", { deviceId: this.device && this.device.deviceId });
     }
   },
 

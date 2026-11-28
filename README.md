@@ -11,6 +11,7 @@ MagicMirror² module that displays Miele device state using the Miele OAuth2 API
 - OAuth2 Authorization Code flow with automatic token refresh
 - Reads the first Miele device or a configured `deviceId`
 - Multi-language UI labels: EN, DE, IT, FR, ES (`sp` alias included)
+- Plays a tone on the mirror when a program finishes, configurable in a web page (see *Finish tone*)
 
 ## Requirements
 
@@ -43,10 +44,10 @@ git clone https://github.com/ch1ledbe/MMM-Miele.git
 
 ### 3. Store the client ID and secret
 
-MagicMirror sends `config.js` to every browser that opens the mirror, so do not put the secret there. Create `secrets.json` in the module folder instead:
+MagicMirror sends `config.js` to every browser that opens the mirror, so do not put the secret there. Create `.secrets.json` in the module folder instead. Mind the leading dot: MagicMirror's web server hands out every file in the module folder except those whose name starts with a dot.
 
 ```bash
-nano ~/MagicMirror/modules/MMM-Miele/secrets.json
+nano ~/MagicMirror/modules/MMM-Miele/.secrets.json
 ```
 
 ```json
@@ -59,10 +60,10 @@ nano ~/MagicMirror/modules/MMM-Miele/secrets.json
 Make the file readable only for your user:
 
 ```bash
-chmod 600 ~/MagicMirror/modules/MMM-Miele/secrets.json
+chmod 600 ~/MagicMirror/modules/MMM-Miele/.secrets.json
 ```
 
-Alternatively, set the environment variables `MIELE_CLIENT_ID` and `MIELE_CLIENT_SECRET` for the MagicMirror process (they take precedence over `secrets.json`). `clientId` / `clientSecret` in `config.js` still work, but the module logs a warning.
+Alternatively, set the environment variables `MIELE_CLIENT_ID` and `MIELE_CLIENT_SECRET` for the MagicMirror process (they take precedence over `.secrets.json`). `clientId` / `clientSecret` in `config.js` still work, but the module logs a warning.
 
 ### 4. Add the module to `config.js`
 
@@ -98,7 +99,52 @@ Adjust `192.168.1.0/24` to your home network.
 4. Sign in with your Miele account and allow access.
 5. When you see *Miele authorization successful*, close the browser window.
 
-The module stores its tokens in `tokens.json` (readable only by its owner) and refreshes them automatically. After a few seconds your appliance appears on the mirror.
+The module stores its tokens in `.tokens.json` (readable only by its owner) and refreshes them automatically. After a few seconds your appliance appears on the mirror.
+
+## Finish tone
+
+When a program ends (the appliance changes from *running* or *paused* to *finished*), the mirror plays a tone. Configure it in the browser at:
+
+```
+http://YOUR_MAGICMIRROR_HOST:8080/MMM-Miele/settings
+```
+
+The page is protected by an access token. On the first start the module creates a random token, saves it in `.settings-token.json` in the module folder and prints it once in the MagicMirror log (`pm2 logs MagicMirror`). Show it any time with:
+
+```bash
+cat ~/MagicMirror/modules/MMM-Miele/.settings-token.json
+```
+
+Enter the token on the page, or open `http://YOUR_MAGICMIRROR_HOST:8080/MMM-Miele/settings?token=YOUR_TOKEN` once (handy as a bookmark or QR code). The browser then stays logged in for a year; *Log out* on the page ends that. To use your own token instead, set the environment variable `MIELE_SETTINGS_TOKEN` for the MagicMirror process (at least 12 characters). To create a new token, delete `.settings-token.json` and restart MagicMirror; this logs out every browser.
+
+Scripts can use the API with the header `Authorization: Bearer YOUR_TOKEN`.
+
+On the page you can:
+
+- turn the tone on or off
+- choose a built-in tone (Chime, Ding-Dong, Beep, Melody, Bell, Alarm) or one of your own sound files
+- set the volume and how often the tone repeats (1–10)
+- set quiet hours (for example 22:00–07:00) during which no tone is played
+- preview the tone in your own browser, or play it on the mirror
+
+Settings are saved in `sound-settings.json` in the module folder and take effect immediately, no restart needed. The page is shown in German if your browser is set to German, otherwise in English.
+
+**Own sounds:** copy `.mp3`, `.wav`, `.ogg` or `.m4a` files into the module's `sounds` folder and reload the settings page. File names may contain letters, digits, spaces, `.`, `_`, `-` and parentheses.
+
+**Starting values in `config.js` (optional):** until the settings page has saved once, these are used:
+
+```javascript
+config: {
+  finishSound: { enabled: true, tone: "chime", volume: 70, repeat: 2 }
+}
+```
+
+**No sound?**
+
+- The mirror needs working audio output (on a Raspberry Pi check `raspi-config` → *System Options* → *Audio* and the volume with `alsamixer`).
+- The MagicMirror Electron window plays sound without interaction. If you show the mirror in Chromium/Chrome instead, start it with `--autoplay-policy=no-user-gesture-required`.
+- The tone rings only after the module has seen the program running. If MagicMirror is restarted while a program is already finished, no tone is played.
+- Each finished program also sends the MagicMirror notification `MIELE_PROGRAM_FINISHED`, so other modules can react too.
 
 ## Updating
 
@@ -107,7 +153,9 @@ cd ~/MagicMirror/modules/MMM-Miele
 git pull
 ```
 
-Then restart MagicMirror. `secrets.json` and `tokens.json` are not touched by updates.
+Then restart MagicMirror. Your `.secrets.json`, `.tokens.json` and the finish tone settings are not touched by updates.
+
+**Updating from an older version:** older versions used `secrets.json` and `tokens.json` without the dot, which MagicMirror's web server could hand out to anyone who can reach the mirror. On the first start after the update the module renames them automatically; you stay logged in. If the log says it could not rename them, rename them by hand. As a precaution, consider creating a new client secret in the Miele Developer portal if your mirror was reachable from outside your home network.
 
 ## Configuration options
 
@@ -127,35 +175,43 @@ Then restart MagicMirror. `secrets.json` and `tokens.json` are not touched by up
 | `tokenEndpoint` | Miele default | OAuth token URL |
 | `apiBase` | `https://api.mcs3.miele.com/v1` | Miele API base URL |
 | `scope` | `"openid mcs_thirdparty_read"` | Requested OAuth scope |
-| `tokenFile` | `"tokens.json"` | File name for stored tokens (in the module folder) |
+| `tokenFile` | `"tokens.json"` | File name for stored tokens (in the module folder; saved with a leading dot, e.g. `.tokens.json`) |
+| `finishSound` | see *Finish tone* | Starting values for the finish tone; the settings page overrides them |
 
 You normally only need `redirectUri`, and `deviceId` if you have more than one appliance.
 
 ## Troubleshooting
 
 - **Invalid configuration** on the mirror: check `redirectUri` and any endpoint you changed (see *Security*). The MagicMirror log shows details.
-- **Missing OAuth2 configuration**: `secrets.json` is missing, has a typo, or is not in the module folder.
+- **Missing OAuth2 configuration**: `.secrets.json` is missing, has a typo, or is not in the module folder.
 - **Miele authorization failed**: the redirect URI does not match the one registered at Miele, or the link is older than 10 minutes. Restart MagicMirror for a new link.
 - **Configured deviceId not found**: check the ID in the Miele app or remove `deviceId`.
-- **Link another Miele account**: delete `tokens.json` in the module folder and restart MagicMirror.
+- **Link another Miele account**: delete `.tokens.json` in the module folder and restart MagicMirror.
 
 ## Files
 
 - `MMM-Miele.js` – front-end module
 - `node_helper.js` – OAuth2 and API calls
 - `miele.css` – styling
+- `tones.js` – tone player (used by the mirror and the settings page)
+- `public/settings.html` – settings page for the finish tone
+- `sounds/` – your own sound files
+- `sound-settings.json` – created when you save the finish tone settings (not in Git)
+- `.settings-token.json` – access token for the settings page, created on the first start (not in Git)
 - `miele-logo.png` – logo
 - `translations/*.json` – translations
-- `secrets.json` – your client ID and secret (you create it, not in Git)
-- `tokens.json` – created automatically after the first successful login (not in Git)
+- `.secrets.json` – your client ID and secret (you create it, not in Git)
+- `.tokens.json` – created automatically after the first successful login (not in Git)
 
 ## Security
 
 - `authEndpoint`, `tokenEndpoint` and `apiBase` must be `https` URLs on `miele.com` or `miele-iot.com`; other values are rejected.
-- `tokenFile` must be a plain file name (e.g. `tokens.json`); it is always stored in the module folder.
+- `tokenFile` must be a plain file name (e.g. `tokens.json`); it is always stored in the module folder, with a leading dot.
 - The configuration is accepted once per MagicMirror start. After changing `config.js`, restart MagicMirror.
-- `/MMM-Miele/oauth/start` is refused while the module is authorized. To link another account, delete `tokens.json` and restart.
+- `/MMM-Miele/oauth/start` is refused while the module is authorized. To link another account, delete `.tokens.json` and restart.
 - An authorization link is valid for 10 minutes and can be used once.
+- The settings page `/MMM-Miele/settings` and its API need the access token. The browser keeps only a value derived from the token, in an `HttpOnly`, `SameSite=Strict` cookie. After 10 wrong tokens within 15 minutes, all logins are refused for the rest of that time, which also locks you out briefly. Changes are accepted only as JSON from the same host, so other websites cannot change them through your browser. All values are checked; only built-in tones or files in `sounds/` can be selected.
+- MagicMirror serves the whole `modules` folder as plain files; only names starting with a dot are skipped. That is why `.secrets.json`, `.tokens.json` and `.settings-token.json` start with a dot; the module renames older files without the dot on start. Keep `ipWhitelist` limited to your home network, and use `https` if the token should not travel unencrypted.
 - With an `http://` `redirectUri` the authorization code travels unencrypted through your local network. Keep MagicMirror reachable only from your home network (`address` / `ipWhitelist` in `config.js`), or use `https`.
 
 ## License

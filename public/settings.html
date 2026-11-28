@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MMM-Miele – Finish tone</title>
+  <style>
+    :root {
+      --bg: #f4f4f2;
+      --card: #ffffff;
+      --text: #1d1d1b;
+      --muted: #6b6b66;
+      --line: #deded9;
+      --accent: #8c0014;
+      --accent-text: #ffffff;
+      --ok: #2f7d32;
+      --err: #b3261e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161615;
+        --card: #222220;
+        --text: #ececea;
+        --muted: #a3a39d;
+        --line: #3a3a37;
+        --accent: #d43a4f;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main { max-width: 520px; margin: 0 auto; padding: 32px 16px 48px; }
+    h1 { font-size: 1.4rem; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 24px; }
+    form {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 8px 20px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .row:last-of-type { border-bottom: 0; }
+    .row label { font-weight: 500; }
+    .row small { display: block; color: var(--muted); font-weight: 400; }
+    select, input[type="number"], input[type="time"] {
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 6px 10px;
+    }
+    select { min-width: 160px; }
+    input[type="number"] { width: 80px; }
+    input[type="range"] { width: 160px; accent-color: var(--accent); }
+    input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
+    .range { display: flex; align-items: center; gap: 10px; }
+    .range output { min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
+    .times { display: flex; align-items: center; gap: 6px; }
+    .disabled { opacity: 0.45; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+    button {
+      font: inherit;
+      border-radius: 8px;
+      padding: 9px 16px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #status { min-height: 1.5em; margin-top: 14px; }
+    #status.ok { color: var(--ok); }
+    #status.err { color: var(--err); }
+    .hint { color: var(--muted); font-size: 0.875rem; margin-top: 24px; }
+    [hidden] { display: none !important; }
+    #login {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    #login label { display: block; font-weight: 500; margin-bottom: 8px; }
+    #login .line { display: flex; gap: 10px; }
+    #login input[type="password"] {
+      flex: 1;
+      min-width: 0;
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    #login p { color: var(--muted); font-size: 0.875rem; margin: 12px 0 0; }
+    .topline { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .link { background: none; border: 0; padding: 4px 0; color: var(--muted); text-decoration: underline; }
+    code { font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="topline">
+      <div>
+        <h1 data-i18n="title">Finish tone</h1>
+        <p class="sub" data-i18n="subtitle">Played on the mirror when a Miele program ends.</p>
+      </div>
+      <button type="button" class="link" id="logout" hidden data-i18n="logout">Log out</button>
+    </div>
+
+    <form id="login" hidden>
+      <label for="token" data-i18n="tokenLabel">Access token</label>
+      <div class="line">
+        <input type="password" id="token" autocomplete="current-password" required>
+        <button type="submit" class="primary" id="loginButton" data-i18n="login">Open</button>
+      </div>
+      <p data-i18n-html="tokenHint">
+        The token is in <code>.settings-token.json</code> in the module folder and in the MagicMirror log.
+      </p>
+    </form>
+
+    <div id="settings" hidden>
+    <form id="form" autocomplete="off">
+      <div class="row">
+        <label for="enabled" data-i18n="enabled">Play a tone when a program finishes</label>
+        <input type="checkbox" id="enabled">
+      </div>
+
+      <div class="row dependent">
+        <label for="tone" data-i18n="tone">Tone</label>
+        <select id="tone"></select>
+      </div>
+
+      <div class="row dependent">
+        <label for="volume" data-i18n="volume">Volume</label>
+        <span class="range">
+          <input type="range" id="volume" min="0" max="100" step="5">
+          <output id="volumeOut" for="volume"></output>
+        </span>
+      </div>
+
+      <div class="row dependent">
+        <label for="repeat"><span data-i18n="repeat">Repeat</span><small data-i18n="repeatHint">How often the tone is played</small></label>
+        <input type="number" id="repeat" min="1" max="10" step="1">
+      </div>
+
+      <div class="row dependent">
+        <label for="quietEnabled"><span data-i18n="quiet">Quiet hours</span><small data-i18n="quietHint">No tone during this time</small></label>
+        <input type="checkbox" id="quietEnabled">
+      </div>
+
+      <div class="row dependent quiet-dependent">
+        <label data-i18n="quietRange">From / to</label>
+        <span class="times">
+          <input type="time" id="quietStart" aria-label="From">
+          <span>–</span>
+          <input type="time" id="quietEnd" aria-label="To">
+        </span>
+      </div>
+    </form>
+
+    <div class="actions">
+      <button type="button" class="primary" id="save" data-i18n="save">Save</button>
+      <button type="button" id="previewHere" data-i18n="previewHere">Preview here</button>
+      <button type="button" id="previewMirror" data-i18n="previewMirror">Play on mirror</button>
+    </div>
+    <p class="hint" data-i18n-html="filesHint">
+      Own sounds: copy <code>.mp3</code>, <code>.wav</code>, <code>.ogg</code> or <code>.m4a</code> files into the module's
+      <code>sounds</code> folder and reload this page.
+    </p>
+    </div>
+
+    <div id="status" role="status"></div>
+  </main>
+
+  <script src="/modules/MMM-Miele/tones.js"></script>
+  <script>
+    (function () {
+      const I18N = {
+        de: {
+          title: "Signalton bei Programmende",
+          subtitle: "Wird am Spiegel abgespielt, wenn ein Miele-Programm endet.",
+          enabled: "Ton bei Programmende abspielen",
+          tone: "Ton",
+          volume: "Lautstärke",
+          repeat: "Wiederholungen",
+          repeatHint: "Wie oft der Ton abgespielt wird",
+          quiet: "Ruhezeit",
+          quietHint: "In dieser Zeit kein Ton",
+          quietRange: "Von / bis",
+          save: "Speichern",
+          previewHere: "Hier anhören",
+          previewMirror: "Am Spiegel abspielen",
+          filesHint: "Eigene Töne: <code>.mp3</code>-, <code>.wav</code>-, <code>.ogg</code>- oder <code>.m4a</code>-Dateien in den Ordner <code>sounds</code> des Moduls kopieren und diese Seite neu laden.",
+          ownFiles: "Eigene Dateien",
+          builtin: "Eingebaut",
+          saved: "Gespeichert.",
+          sentToMirror: "Ton wird am Spiegel abgespielt.",
+          loadFailed: "Einstellungen konnten nicht geladen werden.",
+          failed: "Fehler",
+          tokenLabel: "Zugangs-Token",
+          login: "Öffnen",
+          logout: "Abmelden",
+          tokenHint: "Das Token steht in <code>.settings-token.json</code> im Modulordner und im MagicMirror-Log.",
+          wrongToken: "Falsches Token.",
+          blocked: "Zu viele falsche Versuche. Bitte in 15 Minuten erneut versuchen.",
+          loggedOut: "Abgemeldet.",
+          tones: { chime: "Glocke", dingdong: "Ding-Dong", beep: "Piepton", melody: "Melodie", bell: "Klingel", alarm: "Alarm" }
+        }
+      };
+
+      const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
+      const dict = I18N[lang] || {};
+      const t = (key, fallback) => dict[key] || fallback;
+
+      if (I18N[lang]) {
+        document.documentElement.lang = lang;
+        document.title = `MMM-Miele – ${dict.title}`;
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const value = dict[el.dataset.i18n];
+          if (value) el.textContent = value;
+        });
+        document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+          const value = dict[el.dataset.i18nHtml];
+          if (value) el.innerHTML = value; // static strings from this file only
+        });
+      }
+
+      const $ = (id) => document.getElementById(id);
+      const statusEl = $("status");
+      const buttons = ["save", "previewHere", "previewMirror"].map($);
+
+      function showLogin(message, kind) {
+        $("settings").hidden = true;
+        $("logout").hidden = true;
+        $("login").hidden = false;
+        setStatus(message || "", kind);
+        $("token").focus();
+      }
+
+      function showSettings() {
+        $("login").hidden = true;
+        $("settings").hidden = false;
+        $("logout").hidden = false;
+      }
+
+      function setStatus(text, kind) {
+        statusEl.textContent = text;
+        statusEl.className = kind || "";
+      }
+
+      function readForm() {
+        return {
+          enabled: $("enabled").checked,
+          tone: $("tone").value,
+          volume: Number($("volume").value),
+          repeat: Number($("repeat").value),
+          quietHours: {
+            enabled: $("quietEnabled").checked,
+            start: $("quietStart").value,
+            end: $("quietEnd").value
+          }
+        };
+      }
+
+      function updateDependents() {
+        const on = $("enabled").checked;
+        document.querySelectorAll(".dependent").forEach((row) => {
+          row.classList.toggle("disabled", !on);
+          row.querySelectorAll("input, select").forEach((el) => { el.disabled = !on; });
+        });
+        const quietOn = on && $("quietEnabled").checked;
+        document.querySelectorAll(".quiet-dependent").forEach((row) => {
+          row.classList.toggle("disabled", !quietOn);
+          row.querySelectorAll("input").forEach((el) => { el.disabled = !quietOn; });
+        });
+        $("volumeOut").textContent = $("volume").value;
+      }
+
+      function fillTones(tones, files) {
+        const select = $("tone");
+        select.textContent = "";
+        const builtin = document.createElement("optgroup");
+        builtin.label = t("builtin", "Built-in");
+        const known = window.MMMMieleTones ? window.MMMMieleTones.TONES : {};
+        tones.forEach((id) => {
+          const opt = document.createElement("option");
+          opt.value = id;
+          opt.textContent = (dict.tones && dict.tones[id]) || (known[id] && known[id].label) || id;
+          builtin.appendChild(opt);
+        });
+        select.appendChild(builtin);
+
+        if (files.length) {
+          const own = document.createElement("optgroup");
+          own.label = t("ownFiles", "Own files");
+          files.forEach((name) => {
+            const opt = document.createElement("option");
+            opt.value = `file:${name}`;
+            opt.textContent = name;
+            own.appendChild(opt);
+          });
+          select.appendChild(own);
+        }
+      }
+
+      function applySettings(s) {
+        $("enabled").checked = !!s.enabled;
+        $("tone").value = s.tone;
+        $("volume").value = s.volume;
+        $("repeat").value = s.repeat;
+        $("quietEnabled").checked = !!s.quietHours.enabled;
+        $("quietStart").value = s.quietHours.start;
+        $("quietEnd").value = s.quietHours.end;
+        updateDependents();
+      }
+
+      async function post(url, body) {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const error = new Error(data.error || `HTTP ${response.status}`);
+          error.status = response.status;
+          throw error;
+        }
+        return data;
+      }
+
+      function loginMessage(status) {
+        return status === 429 ? t("blocked", "Too many wrong tokens. Try again in 15 minutes.") : t("wrongToken", "Wrong token.");
+      }
+
+      async function withBusy(fn) {
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          await fn();
+        } catch (error) {
+          if (error.status === 401) {
+            showLogin(t("wrongToken", "Wrong token."), "err");
+          } else {
+            setStatus(`${t("failed", "Failed")}: ${error.message}`, "err");
+          }
+        } finally {
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      }
+
+      $("form").addEventListener("input", updateDependents);
+      $("form").addEventListener("submit", (e) => e.preventDefault());
+
+      $("save").addEventListener("click", () => withBusy(async () => {
+        const data = await post("/MMM-Miele/api/sound", readForm());
+        applySettings(data.settings);
+        setStatus(t("saved", "Saved."), "ok");
+      }));
+
+      $("previewHere").addEventListener("click", () => withBusy(async () => {
+        setStatus("");
+        const s = readForm();
+        await window.MMMMieleTones.play(s, "/modules/MMM-Miele/sounds/");
+      }));
+
+      $("previewMirror").addEventListener("click", () => withBusy(async () => {
+        const s = readForm();
+        await post("/MMM-Miele/api/sound/test", { tone: s.tone, volume: s.volume, repeat: s.repeat });
+        setStatus(t("sentToMirror", "Playing on the mirror."), "ok");
+      }));
+
+      $("login").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        $("loginButton").disabled = true;
+        try {
+          await post("/MMM-Miele/api/login", { token: $("token").value });
+          $("token").value = "";
+          setStatus("");
+          await loadSettings();
+        } catch (error) {
+          showLogin(error.status === 401 || error.status === 429 ? loginMessage(error.status) : `${t("failed", "Failed")}: ${error.message}`, "err");
+        } finally {
+          $("loginButton").disabled = false;
+        }
+      });
+
+      $("logout").addEventListener("click", async () => {
+        await post("/MMM-Miele/api/logout", {}).catch(() => {});
+        showLogin(t("loggedOut", "Logged out."), "ok");
+      });
+
+      async function loadSettings() {
+        const r = await fetch("/MMM-Miele/api/sound", { cache: "no-store" });
+        if (r.status === 401) {
+          showLogin();
+          return;
+        }
+        if (!r.ok) {
+          throw new Error(`HTTP ${r.status}`);
+        }
+        const data = await r.json();
+        fillTones(data.tones, data.files);
+        applySettings(data.settings);
+        showSettings();
+      }
+
+      // Result of a ?token=... link, see node_helper.js
+      const loginResult = new URLSearchParams(location.search).get("login");
+      if (loginResult) {
+        history.replaceState(null, "", location.pathname);
+      }
+
+      loadSettings()
+        .then(() => {
+          if (loginResult === "wrong" || loginResult === "blocked") {
+            setStatus(loginMessage(loginResult === "blocked" ? 429 : 401), "err");
+          }
+        })
+        .catch((error) => {
+          setStatus(`${t("loadFailed", "Could not load settings.")} (${error.message})`, "err");
+        });
+    })();
+  </script>
+</body>
+</html>
