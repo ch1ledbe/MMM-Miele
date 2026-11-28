@@ -7,17 +7,13 @@ const { execFile } = require("child_process");
 const ALLOWED_ENDPOINT_DOMAINS = ["miele.com", "miele-iot.com"];
 const CALLBACK_PATH = "/MMM-Miele/oauth/callback";
 
-// Miele has two login providers. The new one (Keycloak) is only available in
-// these countries (https://developer.miele.com/docs/authorization); everywhere
-// else Miele recommends the legacy provider, which takes the country as "vg".
+// Miele has two login providers: the new one (Keycloak, default) and the
+// legacy one, which takes the country as "vg". A client is registered with one
+// of them, so the provider is never switched automatically.
 const NEW_AUTH_ENDPOINT = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/auth";
 const NEW_TOKEN_ENDPOINT = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/token";
 const LEGACY_AUTH_ENDPOINT = "https://api.mcs3.miele.com/thirdparty/login";
 const LEGACY_TOKEN_ENDPOINT = "https://api.mcs3.miele.com/thirdparty/token";
-const NEW_PROVIDER_COUNTRIES = [
-  "DE", "LU", "AT", "BE", "BG", "CN", "DK", "EE", "FI", "FR", "GR", "IE", "IT", "HR",
-  "LV", "LT", "NL", "PL", "PT", "RO", "SE", "SK", "SI", "ES", "CZ", "HU", "CY"
-];
 const COUNTRY_PATTERN = /^([a-z]{2})-([a-z]{2})$/i;
 const OAUTH_STATE_MAX_AGE = 10 * 60 * 1000;
 const MIN_UPDATE_GAP = 15 * 1000;
@@ -171,17 +167,13 @@ module.exports = NodeHelper.create({
     return problems;
   },
 
-  // Normalizes country to "de-CH" and picks the login provider. Endpoints the
-  // user changed in config.js are kept; only the defaults are switched.
+  // Normalizes country to "de-CH" and picks the login provider: the new one
+  // unless authProvider is "legacy" ("auto" from an earlier version means new).
+  // Endpoints the user changed in config.js are kept; only the defaults are switched.
   applyAuthProvider: function (config) {
     const match = COUNTRY_PATTERN.exec(config.country || "");
     const country = match ? `${match[1].toLowerCase()}-${match[2].toUpperCase()}` : "";
-    const countryCode = match ? match[2].toUpperCase() : "";
-
-    let provider = config.authProvider || "auto";
-    if (provider === "auto") {
-      provider = countryCode && !NEW_PROVIDER_COUNTRIES.includes(countryCode) ? "legacy" : "new";
-    }
+    const provider = config.authProvider === "legacy" ? "legacy" : "new";
 
     const result = { ...config, country, resolvedAuthProvider: provider };
     if (provider === "legacy") {
@@ -249,15 +241,50 @@ module.exports = NodeHelper.create({
   // to every browser): environment variables win, then .secrets.json, then config.
   applySecrets: function (config) {
     const secretsPath = this.migrateToDotfile(LEGACY_SECRETS_FILE, SECRETS_FILE);
+    const secretsName = path.basename(secretsPath);
     let fileSecrets = {};
     try {
       fileSecrets = JSON.parse(fs.readFileSync(secretsPath, "utf8")) || {};
-    } catch (_) {
+    } catch (error) {
       fileSecrets = {};
+      console.log(
+        error.code === "ENOENT"
+          ? `[MMM-Miele] ${secretsName} not found in ${__dirname}.`
+          : `[MMM-Miele] Warning: ${secretsName} could not be read (${error.message}). It is ignored.`
+      );
     }
 
-    const clientId = process.env.MIELE_CLIENT_ID || fileSecrets.clientId || config.clientId;
-    const clientSecret = process.env.MIELE_CLIENT_SECRET || fileSecrets.clientSecret || config.clientSecret;
+    const pick = (envName, key) => {
+      if (process.env[envName]) {
+        return { value: String(process.env[envName]).trim(), source: envName };
+      }
+      if (fileSecrets[key]) {
+        return { value: String(fileSecrets[key]).trim(), source: secretsName };
+      }
+      if (config[key]) {
+        return { value: String(config[key]).trim(), source: "config.js" };
+      }
+      return { value: "", source: "nowhere" };
+    };
+
+    const id = pick("MIELE_CLIENT_ID", "clientId");
+    const secret = pick("MIELE_CLIENT_SECRET", "clientSecret");
+    const clientId = id.value;
+    const clientSecret = secret.value;
+
+    // The client ID is not secret (it is part of the login link); a shortened
+    // form in the log makes it easy to compare with the Developer portal.
+    const shortId = clientId.length > 10 ? `${clientId.slice(0, 4)}…${clientId.slice(-4)}` : clientId;
+    console.log(
+      `[MMM-Miele] Client ID "${shortId}" (${clientId.length} characters) from ${id.source}; ` +
+      `client secret from ${secret.source}.`
+    );
+    if (clientId.includes("@")) {
+      console.log(
+        "[MMM-Miele] Warning: the client ID looks like an email address. Use the client ID " +
+        "from the Miele Developer portal, not your Miele account."
+      );
+    }
 
     if (config.clientSecret) {
       console.log(

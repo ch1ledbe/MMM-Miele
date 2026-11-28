@@ -83,7 +83,7 @@ Open `~/MagicMirror/config/config.js` and add this block to the `modules` array:
 
 `redirectUri` must match the URL from step 1 exactly.
 
-`country` is the country your Miele account belongs to, written as language-COUNTRY (for example `de-DE`, `de-CH`, `fr-CH`, `en-GB`). Miele has two login services. The newer one only covers these countries: Germany, Austria, Belgium, Bulgaria, China, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, France, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Netherlands, Poland, Portugal, Romania, Slovakia, Slovenia, Spain, Sweden. For any other country (for example Switzerland, the UK, Norway or the US) the module automatically uses Miele's older login service, as Miele recommends. If you leave `country` out, the newer service is used and you pick your country on Miele's sign-in page.
+`country` (optional) is the country your Miele account belongs to, written as language-COUNTRY (for example `de-DE`, `de-CH`, `fr-CH`, `en-GB`). It is passed to Miele's sign-in page; you can also just pick the country there. The module always uses Miele's current login service unless you set `authProvider: "legacy"`. Only do that if your client was registered for Miele's older login service: a client is known to only one of the two, and the other one answers "Client not found".
 
 If you want to authorize from another device (phone, laptop), MagicMirror must be reachable in your home network. Set this at the top level of `config.js`:
 
@@ -165,8 +165,8 @@ Then restart MagicMirror. Your `.secrets.json`, `.tokens.json` and the finish to
 | Option | Default | Description |
 |---|---|---|
 | `redirectUri` | `http://localhost:8090/MMM-Miele/oauth/callback` | Callback URL, must match the one registered at Miele |
-| `country` | `""` | Country of your Miele account, e.g. `"de-CH"`; picks the login service and preselects the country (see step 4) |
-| `authProvider` | `"auto"` | Miele login service: `"auto"` (by `country`), `"new"` or `"legacy"` |
+| `country` | `""` | Country of your Miele account, e.g. `"de-CH"`, passed to Miele's sign-in page (see step 4) |
+| `authProvider` | `"new"` | Miele login service: `"new"` or `"legacy"` (only for clients registered with Miele's older login) |
 | `deviceId` | `null` | Miele device ID (fabrication number) to show; `null` uses the first device |
 | `updateInterval` | `60000` | Update interval in milliseconds (minimum 15000) |
 | `showDeviceName` | `true` | Show the device name |
@@ -188,8 +188,8 @@ You normally only need `redirectUri`, and `deviceId` if you have more than one a
 ## Troubleshooting
 
 - **Invalid configuration** on the mirror: check `redirectUri` and any endpoint you changed (see *Security*). The MagicMirror log shows details.
-- **"Client not found" on Miele's sign-in page**: the `clientId` is wrong, for example your Miele account email instead of the client ID from the Developer portal (check `.secrets.json`, `MIELE_CLIENT_ID` and `config.js`). If the ID is right, check that your client is approved in the portal and that `country` is set; to try the other login service, set `authProvider` to `"legacy"` or `"new"`. Restart MagicMirror after each change.
-- **Login works but stops after switching `country` or `authProvider`**: tokens from one login service are not valid on the other. Delete `.tokens.json`, restart and sign in again.
+- **"Client not found" on Miele's sign-in page**: Miele does not know the client ID in the link. At start-up the log shows the client ID in short form and where it came from (`MIELE_CLIENT_ID`, `.secrets.json` or `config.js`), plus a warning if `.secrets.json` is missing or broken. Compare it with the client ID in the Miele Developer portal. Also check `authProvider`: it must match the login service your client is registered with. Restart MagicMirror after each change.
+- **Login stops working after changing `authProvider`**: tokens from one login service are not valid on the other. Delete `.tokens.json`, restart and sign in again.
 - **Missing OAuth2 configuration**: `.secrets.json` is missing, has a typo, or is not in the module folder.
 - **Miele authorization failed**: the redirect URI does not match the one registered at Miele, or the link is older than 10 minutes. Restart MagicMirror for a new link.
 - **Configured deviceId not found**: check the ID in the Miele app or remove `deviceId`.
